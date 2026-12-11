@@ -15,10 +15,11 @@ npm install @mariodebono/di-electron-i18n @mariodebono/di @mariodebono/di-electr
 - Node.js 24 or newer
 - An ESM-capable Electron main-process build using Electron `^42`, `^43`, `^44`, or `^45`
 - TypeScript legacy decorators enabled when using decorator APIs
-- `@mariodebono/di`, `@mariodebono/di-electron`, `electron`, `electron-log`, and `i18next` as peer dependencies
+- `@mariodebono/di`, `@mariodebono/di-electron`, `electron`, and `electron-log` as peer dependencies
+- i18next 27.2.11 or later in the 27.x series
 - `reflect-metadata` loaded before decorated classes are instantiated
 
-The package is developed against Electron 45.1.0, but applications can continue using any supported peer version. Electron 44 and newer require macOS 13 or newer and no longer support 32-bit Windows or Linux armv7l.
+The package is developed against Electron 45. Electron 44 and newer require macOS 13 or newer and no longer support 32-bit Windows or Linux armv7l.
 
 This package publishes ESM `.mjs` files and `.d.mts` declarations for the root entry and renderer subpath. CommonJS `require()` is not a supported entry point.
 
@@ -162,6 +163,8 @@ class AppModule {}
 ## Working With Translations
 
 `I18nService` wraps a dedicated `i18next` instance and exposes the locale state used by the package bridge.
+
+The service preserves empty translations. Interpolated values are unescaped by default. When upgrading from i18next 26, calls that set `interpolation.escapeValue` to `true` now leave `/` as written.
 
 ```ts
 import { Injectable } from "@mariodebono/di";

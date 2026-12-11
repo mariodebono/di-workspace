@@ -116,6 +116,42 @@ describe("I18nService", () => {
         expect(titlebar.t("appName")).toBe("Godot Launcher");
     });
 
+    it("preserves empty translations and reports object-valued keys", async () => {
+        const fixture = await createLocaleFixture();
+        cleanupCallbacks.push(fixture.cleanup);
+        const frenchDirectory = path.join(fixture.root, "fr");
+        await mkdir(frenchDirectory);
+        await writeFile(
+            path.join(frenchDirectory, "app.json"),
+            JSON.stringify({ welcome: { title: "" } }),
+            "utf8",
+        );
+
+        const options = {
+            localesRoot: fixture.root,
+            supportedLocales: ["en", "fr"],
+            namespaces: ["app"],
+            fallbackLocale: "en",
+            initialLocale: "fr",
+            systemLocale: "fr",
+        };
+        const logger = createLogger();
+        const service = new I18nService(
+            logger,
+            options,
+            new I18nLoader(logger, options),
+        );
+        await service.onModuleInit();
+
+        expect(service.t("welcome.title")).toBe("");
+        const diagnostic =
+            "key 'welcome (fr)' returned an object instead of string.";
+        expect(service.t("app:welcome")).toBe(diagnostic);
+        expect(
+            service.t("welcome", { locale: "en", defaultValue: "Hello" }),
+        ).toBe(diagnostic);
+    });
+
     it("resolves locale variants and validates supported locales", async () => {
         const fixture = await createLocaleFixture();
         cleanupCallbacks.push(fixture.cleanup);
