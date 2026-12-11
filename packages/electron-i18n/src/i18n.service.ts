@@ -99,6 +99,9 @@ export class I18nService implements OnModuleInit {
                 escapeValue: false,
             },
             returnNull: false,
+            returnEmptyString: true,
+            returnedObjectHandler: (key) =>
+                `key '${key} (${this.instance.language})' returned an object instead of string.`,
         });
 
         await this.ensureLocaleLoaded(this.fallbackLocale);

@@ -6,37 +6,31 @@ allowBuilds:
     esbuild: true
 
 catalog:
-    "@libsql/client": "^0.18.0"
-    "@types/node": "^24.19.2"
-    "drizzle-orm": "^0.45.4"
-    "electron": "^45.1.0"
+    "@libsql/client": "^0.17.4 || ^0.18.0"
+    "@types/node": "^24.19.4"
+    "drizzle-orm": "^0.45.2"
+    "electron": "^45.7.0"
     "electron-log": "^5.4.4"
-    "i18next": "^26.5.12"
+    "i18next": "^27.2.11"
     "reflect-metadata": "^0.2.2"
 
-    "vitest": "^5.0.5"
-    "@vitest/coverage-v8": "^5.0.5"
-    "@biomejs/biome": "^2.6.4"
+    "vitest": "^5.1.2"
+    "@vitest/coverage-v8": "^5.1.2"
+    "@biomejs/biome": "^2.6.10"
     "publint": "^0.3.25"
-    "tsdown": "^0.23.4"
-    "@changesets/cli": "^3.0.3"
+    "tsdown": "^0.23.9"
+    "@changesets/cli": "^3.1.0"
     "typescript": "^6.0.3"
     zod: 4.6.7
 
+catalogs:
+    peers:
+        electron: "^42 || ^43 || ^44 || ^45"
+
 catalogMode: prefer
 
-minimumReleaseAgeExclude:
-    - postcss@8.5.18
-    - ws@8.20.1 || 8.21.0
-    - js-yaml@3.15.0
-    - nanoid@3.3.18
-    - i18next@26.5.12
-
 overrides:
-    js-yaml@<3.15.0: ^3.15.0
-    postcss@<=8.5.17: ^8.5.18
     shell-quote@>=1.8.4 <1.11.0: ^1.11.0
     source-map-js@>=1.0.0 <1.2.2: ^1.2.2
     vite@>=8.0.0 <=8.1.5: ^8.1.6
-    ws@>=8.0.0 <8.20.1: ^8.20.1
-    ws@>=8.0.0 <8.21.0: ^8.21.0
+    ws@>=8.0.0 <8.23.0: ^8.23.1

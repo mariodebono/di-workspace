@@ -20,7 +20,7 @@ npm install @mariodebono/di-electron @mariodebono/di electron reflect-metadata
 - `reflect-metadata` loaded before decorated classes are instantiated
 - `@mariodebono/di` and `electron` as peer dependencies
 
-The package is developed against Electron 45.1.0, but applications can continue using any supported peer version. Electron 44 and newer require macOS 13 or newer and no longer support 32-bit Windows or Linux armv7l.
+The package is developed against Electron 45, but applications can continue using any supported peer version. Electron 44 and newer require macOS 13 or newer and no longer support 32-bit Windows or Linux armv7l.
 
 This package publishes ESM `.mjs` files, `.d.mts` declarations, and a CommonJS preload bundle used internally by the window manager. CommonJS `require()` is not a supported public entry point.
 
