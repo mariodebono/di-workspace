@@ -1,6 +1,6 @@
 {
     "name": "@mariodebono/di-electron",
-    "version": "3.4.1",
+    "version": "4.0.0",
     "description": "Electron DI app bootstrapper",
     "private": false,
     "type": "module",
