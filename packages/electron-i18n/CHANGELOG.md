@@ -1,5 +1,16 @@
 # @mariodebono/di-electron-i18n
 
+## 4.0.0
+
+### Major Changes
+
+- 2363d8e: Require i18next `^27.2.11`.
+
+### Patch Changes
+
+- @mariodebono/di@4.0.0
+  - @mariodebono/di-electron@4.0.0
+
 ## 3.4.1
 
 ### Patch Changes

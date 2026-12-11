@@ -1,5 +1,11 @@
 # @mariodebono/di-electron
 
+## 4.0.0
+
+### Patch Changes
+
+- @mariodebono/di@4.0.0
+
 ## 3.4.1
 
 ### Patch Changes
