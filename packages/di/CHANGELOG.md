@@ -1,5 +1,17 @@
 # @mariodebono/di
 
+## 4.1.0
+
+### Minor Changes
+
+- d881825: Add ModuleRef.resolveAllByTag to resolve tagged providers in parallel and return instances in registration order.
+
+### Patch Changes
+
+- d881825: Clean up initialised singletons when application startup fails and preserve the original error.
+- d881825: Report circular dependencies during asynchronous provider discovery instead of leaving startup pending.
+- d881825: Run asynchronous cleanup hooks once in reverse order and report failures after all hooks finish.
+
 ## 4.0.0
 
 No changes in this release.
