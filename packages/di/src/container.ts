@@ -1269,6 +1269,19 @@ export class ModuleRef {
     }
 
     /**
+     * Resolve tagged providers in parallel, preserving registration order.
+     * @param tag Label shared by providers of the requested type.
+     * @returns The resolved instances, or an empty array when no providers match.
+     */
+    async resolveAllByTag<T = unknown>(tag: string | symbol): Promise<T[]> {
+        return Promise.all(
+            this.findByTag(tag).map((token) =>
+                this.resolve(token as ProviderToken<T>),
+            ),
+        );
+    }
+
+    /**
      * Return all provider tokens tagged with the given label.
      * @param {string | symbol} tag - Tag to search for.
      * @returns {ProviderToken[]} Matching provider tokens.

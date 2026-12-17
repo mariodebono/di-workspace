@@ -214,7 +214,15 @@ class UserCreatedHandler {}
 const handlers = app.findByTag(HANDLER_TAG);
 ```
 
-This is useful for plugin-style features, event handlers, controllers, or grouped cleanup tasks.
+To load the instances in a provider, inject `ModuleRef` and call
+`await moduleRef.resolveAllByTag<UserCreatedHandler>(HANDLER_TAG)`.
+Providers resolve in parallel. The result follows registration order and is
+empty when nothing matches. Each call creates fresh transient instances and
+reuses singletons. A failed lookup rejects with the provider error.
+
+The type argument describes the expected instances. Tags do not validate
+types at runtime. Keep application-specific validation and sorting in the
+consumer.
 
 If a provider resolves a dependency through `ModuleRef.resolve()` during
 initialisation and that dependency needs the original provider, resolution
