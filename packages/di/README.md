@@ -191,7 +191,11 @@ class CacheService implements OnModuleInit, OnModuleDestroy {
 }
 ```
 
-Async factories and `onModuleInit()` hooks are awaited during `createApplication()`. Async destroy hooks are awaited by `app.destroyAsync()`.
+Async factories and `onModuleInit()` hooks are awaited during `createApplication()`. Async destroy hooks are awaited by `app.destroyAsync()` in reverse initialisation order.
+Concurrent callers share the same teardown. A failing hook does not skip the
+remaining hooks. The caller receives the original error for one failure or an
+`AggregateError` for several failures. Repeating teardown does not run the same
+hooks again.
 
 ## Provider Discovery
 

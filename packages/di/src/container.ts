@@ -93,6 +93,7 @@ class Container implements IContainer, IContainerInternal {
         Promise<unknown>
     >();
     private readonly providers = new Map<ProviderToken, NormalizedProvider>();
+    private teardown?: Promise<void>;
     private readonly lifecycleOrder: ProviderToken[] = [];
     private moduleContexts = new Map<Constructor, ModuleContext>();
     private providerOwners = new Map<ProviderToken, Constructor>();
@@ -960,7 +961,8 @@ class Container implements IContainer, IContainerInternal {
      */
     private async invokeModuleDestroyAsync(instance: unknown): Promise<void> {
         if (
-            typeof (instance as OnModuleDestroy).onModuleDestroy === "function"
+            typeof (instance as OnModuleDestroy | null)?.onModuleDestroy ===
+            "function"
         ) {
             await (instance as OnModuleDestroy).onModuleDestroy();
         }
@@ -988,18 +990,41 @@ class Container implements IContainer, IContainerInternal {
      * Tear down instances in reverse creation order, invoking async destroy hooks.
      * @returns {Promise<void>} Promise that resolves after all async destroy hooks complete.
      */
-    async destroyAsync(): Promise<void> {
-        for (let i = this.lifecycleOrder.length - 1; i >= 0; i -= 1) {
-            const token = this.lifecycleOrder[i];
-            if (!this.instances.has(token)) {
+    destroyAsync(): Promise<void> {
+        // Publish the shared operation before a hook can request teardown again.
+        this.teardown ??= Promise.resolve()
+            .then(() => this.destroyInstances())
+            .finally(() => {
+                this.teardown = undefined;
+            });
+        return this.teardown;
+    }
+
+    /** Release every initialised singleton, even if an earlier hook failed. */
+    private async destroyInstances(): Promise<void> {
+        const errors: unknown[] = [];
+        while (this.pendingInstances.size || this.lifecycleOrder.length) {
+            if (this.pendingInstances.size) {
+                await Promise.allSettled(this.pendingInstances.values());
                 continue;
             }
-            const instance = this.instances.get(token);
-            await this.invokeModuleDestroyAsync(instance);
+            const token = this.lifecycleOrder.pop();
+            if (token === undefined || !this.instances.has(token)) continue;
+            try {
+                await this.invokeModuleDestroyAsync(this.instances.get(token));
+            } catch (error) {
+                errors.push(error);
+            }
         }
+        // Keep singleton identities stable if another hook looks them up.
         this.instances.clear();
-        this.pendingInstances.clear();
-        this.lifecycleOrder.length = 0;
+        if (errors.length === 1) throw errors[0];
+        if (errors.length > 1) {
+            throw new AggregateError(
+                errors,
+                "Multiple providers failed to shut down",
+            );
+        }
     }
 
     /**
