@@ -303,6 +303,23 @@ export async function createElectronApplication<T>(
         });
         const windowCleanups = new Set<() => void>();
         const watchedWindows = new WeakSet<BrowserWindow>();
+        /** Reset permission when a native listener or renderer vetoes quit. */
+        const cancelQuit = (): void => {
+            quitCoordinator.cancel();
+            closeHooksHandledForQuit = false;
+        };
+
+        /**
+         * Check for a veto after all synchronous native listeners have run.
+         * @param event Cancellable window close or application will-quit event.
+         */
+        const checkQuitVeto = (event: Electron.Event): void => {
+            if (!quitCoordinator.isQuitting()) return;
+            queueMicrotask(() => {
+                if (!disposed && event.defaultPrevented) cancelQuit();
+            });
+        };
+
         /**
          * Clears quit approval when a native window or renderer cancels closing.
          *
@@ -312,16 +329,6 @@ export async function createElectronApplication<T>(
             if (!guarded || watchedWindows.has(window)) return;
             watchedWindows.add(window);
             const contents = window.webContents;
-            const cancelQuit = (): void => {
-                quitCoordinator.cancel();
-                closeHooksHandledForQuit = false;
-            };
-            const onClose = (event: Electron.Event): void => {
-                if (!quitCoordinator.isQuitting()) return;
-                queueMicrotask(() => {
-                    if (!disposed && event.defaultPrevented) cancelQuit();
-                });
-            };
             const onPreventUnload = (event: Electron.Event): void => {
                 if (!quitCoordinator.isQuitting()) return;
                 queueMicrotask(() => {
@@ -329,10 +336,10 @@ export async function createElectronApplication<T>(
                     if (!disposed && !event.defaultPrevented) cancelQuit();
                 });
             };
-            window.on("close", onClose);
+            window.on("close", checkQuitVeto);
             contents?.on("will-prevent-unload", onPreventUnload);
             const cleanup = (): void => {
-                window.removeListener?.("close", onClose);
+                window.removeListener?.("close", checkQuitVeto);
                 window.removeListener?.("closed", cleanup);
                 contents?.removeListener(
                     "will-prevent-unload",
@@ -360,13 +367,18 @@ export async function createElectronApplication<T>(
         cleanupLifecycle = (): void => {
             quitCoordinator.dispose();
             app.removeListener("before-quit", beforeQuit);
-            if (guarded)
+            if (guarded) {
                 app.removeListener("browser-window-created", onWindowCreated);
+                app.removeListener("will-quit", checkQuitVeto);
+            }
             for (const cleanup of windowCleanups) cleanup();
         };
 
         app.on("before-quit", beforeQuit);
-        if (guarded) app.on("browser-window-created", onWindowCreated);
+        if (guarded) {
+            app.on("browser-window-created", onWindowCreated);
+            app.on("will-quit", checkQuitVeto);
+        }
         Menu.setApplicationMenu(createDefaultApplicationMenu());
         await app.whenReady();
         await lifecycleRunner.runAppReadyHandlers(
