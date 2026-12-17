@@ -1,5 +1,15 @@
 # @mariodebono/di-electron
 
+## 4.1.0
+
+### Minor Changes
+
+- d881825: Add ElectronAppService.onceQuit for final quit notifications and recheck guards after a cancelled will-quit event.
+
+### Patch Changes
+
+- d881825: Release IPC handlers and window listeners on disposal and clean up resources after failed startup.
+
 ## 4.0.0
 
 ### Patch Changes
