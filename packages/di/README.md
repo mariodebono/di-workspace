@@ -197,6 +197,10 @@ remaining hooks. The caller receives the original error for one failure or an
 `AggregateError` for several failures. Repeating teardown does not run the same
 hooks again.
 
+If startup fails, `createApplication()` awaits cleanup of successfully initialised
+singletons before rejecting with the original error. A provider whose own
+initialisation fails must release any resources it acquired before failing.
+
 ## Provider Discovery
 
 Providers can be tagged and queried later through the application or `ModuleRef`.

@@ -453,6 +453,62 @@ describe("@mariodebono/di DI", () => {
         }
     });
 
+    it.each(["factory", "provider", "module"])(
+        "cleans up ready instances and preserves the %s failure",
+        async (stage) => {
+            const failure = new Error(stage);
+            const calls: string[] = [];
+            class Broken {
+                onModuleInit = vi.fn().mockRejectedValue(failure);
+            }
+            class Root {
+                /** Fail after every provider is ready in the module case. */
+                onModuleInit() {
+                    if (stage === "module") throw failure;
+                }
+            }
+            Module({
+                providers: [
+                    {
+                        provide: "first",
+                        useValue: {
+                            /** Complete asynchronously before startup rejects. */
+                            async onModuleDestroy() {
+                                await Promise.resolve();
+                                calls.push("first");
+                            },
+                        },
+                    },
+                    {
+                        provide: "second",
+                        useValue: {
+                            /** A secondary failure must not mask the startup error. */
+                            onModuleDestroy() {
+                                calls.push("second");
+                                throw new Error("cleanup");
+                            },
+                        },
+                    },
+                    ...(stage === "provider" ? [Broken] : []),
+                    ...(stage === "factory"
+                        ? [
+                              {
+                                  provide: "factory",
+                                  useFactory: vi
+                                      .fn()
+                                      .mockRejectedValue(failure),
+                              },
+                          ]
+                        : []),
+                ],
+            })(Root);
+            await expect(
+                createApplication(Root, { logger: false }),
+            ).rejects.toBe(failure);
+            expect(calls).toEqual(["second", "first"]);
+        },
+    );
+
     it("shares teardown, continues after failure and never repeats a hook", async () => {
         const calls: string[] = [];
         const failure = new Error("B failed");
