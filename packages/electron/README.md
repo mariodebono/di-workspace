@@ -138,6 +138,12 @@ At runtime it:
 
 If `instanceMode: "single"` is enabled and Electron cannot acquire the single-instance lock, bootstrap exits early and returns `{ status: "redirected" }`. Otherwise it returns `{ status: "started", application }`.
 
+Calling `application.destroy()` or `await application.destroyAsync()` detaches the
+application's IPC handlers and lifecycle listeners and releases its single-instance
+lock. Close any surviving windows separately. If startup fails, the same
+registrations are removed and initialised providers are cleaned up. A window
+that fails to load is destroyed.
+
 ## Application Options
 
 `createElectronApplication()` accepts the normal `@mariodebono/di` application options plus Electron-specific settings.
@@ -298,6 +304,21 @@ recovery mechanisms for interrupted work. See the
 
 Applications without guards retain their existing close and quit behaviour.
 
+### Final quit notification
+
+`@OnAppQuit()` reports an approved attempt. A window, renderer or
+`will-quit` listener can still cancel it. A guarded application checks
+permission again on the next attempt.
+
+For synchronous cleanup that must only run on final quit, register
+`const unsubscribe = electronAppService.onceQuit(cleanup)` while the
+application is active. The callback runs once on Electron's
+[`quit` event](https://www.electronjs.org/docs/latest/api/app#event-quit).
+Call `unsubscribe()` to cancel the registration. Disposing the DI application
+also removes pending callbacks, so keep it alive until the event if you rely
+on this notification. Electron does not wait for promises or guarantee
+notification on forced termination or system shutdown.
+
 ## IPC Controllers
 
 IPC is controller-based. Classes marked with `@BridgeController({ namespace })` are discovered from the DI container, then methods marked with `@IpcHandleTyped()` or a decorator created by `createIpcHandleTyped()` are registered through `ipcMain.handle()`.
@@ -396,6 +417,7 @@ Examples include:
 - `showMessageBox(options)` and `showOpenDialog(options)`
 - `hideDock()`, `showDock()`, `setDockIcon(icon)`
 - `onActivate(listener)` and `offActivate(listener)`
+- `onceQuit(listener)`
 - `showMenu(window, menu, x, y)`
 - `setName(name)`
 - `setTheme(symbolColor, color)`

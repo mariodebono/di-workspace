@@ -187,12 +187,14 @@ export async function createElectronApplication<T>(
         options?.instanceMode ??
         DEFAULT_CREATE_APP_OPTIONS.instanceMode ??
         "multi";
+    let disposed = false;
     const launchCoordinator = createAppLaunchCoordinator({
         instanceMode,
         logger: () => logger,
     });
     const lifecycleRunner = createLifecycleHookRunner({
         logger: () => logger,
+        isDisposed: () => disposed,
     });
     let logger!: Logger;
     let cleanupLifecycle = (): void => {};
@@ -202,19 +204,31 @@ export async function createElectronApplication<T>(
         return { status: "redirected" };
     }
 
-    launchCoordinator.activate();
+    let cleanupIpc: (() => void) | undefined;
+    /** Release the platform resources owned by this startup attempt once. */
+    const dispose = (): void => {
+        if (disposed) return;
+        disposed = true;
+        cleanupLifecycle();
+        cleanupIpc?.();
+        launchCoordinator.cleanup();
+    };
 
+    let started: Application | undefined;
+    let startupWindow: BrowserWindow | undefined;
     try {
+        launchCoordinator.activate();
         const application = await createApplication(PlatformRoot, {
             logger: configuredLogger,
         });
 
+        started = application;
         const windowManager = application.get(WindowManagerService);
         const closeBehaviorService = application.get(CloseBehaviorService);
         logger = application.get(Logger);
         const controllers = application.findByTag(CONTROLLER_INJECTABLE_TAG);
 
-        registerIpcControllers(
+        cleanupIpc = registerIpcControllers(
             controllers,
             application,
             createIpcEventValidator(windowManager, options?.ipcEventValidator),
@@ -269,7 +283,6 @@ export async function createElectronApplication<T>(
             appQuitGuards.length > 0 || mainWindowCloseGuards.length > 0;
         let closePending: Promise<void> | undefined;
         let closeHooksHandledForQuit = false;
-        let lifecycleDisposed = false;
         const quitCoordinator = createAppQuitCoordinator({
             guarded,
             check: () =>
@@ -290,6 +303,23 @@ export async function createElectronApplication<T>(
         });
         const windowCleanups = new Set<() => void>();
         const watchedWindows = new WeakSet<BrowserWindow>();
+        /** Reset permission when a native listener or renderer vetoes quit. */
+        const cancelQuit = (): void => {
+            quitCoordinator.cancel();
+            closeHooksHandledForQuit = false;
+        };
+
+        /**
+         * Check for a veto after all synchronous native listeners have run.
+         * @param event Cancellable window close or application will-quit event.
+         */
+        const checkQuitVeto = (event: Electron.Event): void => {
+            if (!quitCoordinator.isQuitting()) return;
+            queueMicrotask(() => {
+                if (!disposed && event.defaultPrevented) cancelQuit();
+            });
+        };
+
         /**
          * Clears quit approval when a native window or renderer cancels closing.
          *
@@ -299,29 +329,17 @@ export async function createElectronApplication<T>(
             if (!guarded || watchedWindows.has(window)) return;
             watchedWindows.add(window);
             const contents = window.webContents;
-            const cancelQuit = (): void => {
-                quitCoordinator.cancel();
-                closeHooksHandledForQuit = false;
-            };
-            const onClose = (event: Electron.Event): void => {
-                if (!quitCoordinator.isQuitting()) return;
-                queueMicrotask(() => {
-                    if (!lifecycleDisposed && event.defaultPrevented)
-                        cancelQuit();
-                });
-            };
             const onPreventUnload = (event: Electron.Event): void => {
                 if (!quitCoordinator.isQuitting()) return;
                 queueMicrotask(() => {
                     // Preventing this event explicitly allows the window to close.
-                    if (!lifecycleDisposed && !event.defaultPrevented)
-                        cancelQuit();
+                    if (!disposed && !event.defaultPrevented) cancelQuit();
                 });
             };
-            window.on("close", onClose);
+            window.on("close", checkQuitVeto);
             contents?.on("will-prevent-unload", onPreventUnload);
             const cleanup = (): void => {
-                window.removeListener?.("close", onClose);
+                window.removeListener?.("close", checkQuitVeto);
                 window.removeListener?.("closed", cleanup);
                 contents?.removeListener(
                     "will-prevent-unload",
@@ -346,17 +364,21 @@ export async function createElectronApplication<T>(
             _event: Electron.Event,
             window: BrowserWindow,
         ): void => watchWindow(window);
-        app.on("before-quit", beforeQuit);
-        if (guarded) app.on("browser-window-created", onWindowCreated);
         cleanupLifecycle = (): void => {
-            lifecycleDisposed = true;
             quitCoordinator.dispose();
             app.removeListener("before-quit", beforeQuit);
-            if (guarded)
+            if (guarded) {
                 app.removeListener("browser-window-created", onWindowCreated);
+                app.removeListener("will-quit", checkQuitVeto);
+            }
             for (const cleanup of windowCleanups) cleanup();
         };
 
+        app.on("before-quit", beforeQuit);
+        if (guarded) {
+            app.on("browser-window-created", onWindowCreated);
+            app.on("will-quit", checkQuitVeto);
+        }
         Menu.setApplicationMenu(createDefaultApplicationMenu());
         await app.whenReady();
         await lifecycleRunner.runAppReadyHandlers(
@@ -377,6 +399,8 @@ export async function createElectronApplication<T>(
             createMainWindowOptions,
         );
 
+        startupWindow = mainWindow;
+
         /** Registers window callbacks before guarded application startup work. */
         const registerMainWindowLifecycle = (): void => {
             if (!mainWindow) return;
@@ -391,12 +415,12 @@ export async function createElectronApplication<T>(
                     ))
                 )
                     return;
-                if (lifecycleDisposed || quitCoordinator.isPending()) return;
+                if (disposed || quitCoordinator.isPending()) return;
                 await lifecycleRunner.runMainWindowCloseHooks(
                     mainWindowCloseInvocations,
                     LifecycleHookOrder.Before,
                 );
-                if (lifecycleDisposed) return;
+                if (disposed) return;
                 if (quitCoordinator.isQuitting() || mainWindow.isDestroyed()) {
                     await lifecycleRunner.runMainWindowCloseHooks(
                         mainWindowCloseInvocations,
@@ -417,8 +441,11 @@ export async function createElectronApplication<T>(
                     LifecycleHookOrder.After,
                 );
             };
-            mainWindow.on("close", (event) => {
-                if (lifecycleDisposed || event.defaultPrevented) return;
+            /** Handle a native close request before the window is destroyed.
+             * @param event Cancellable window event.
+             */
+            const onMainClose = (event: Electron.Event) => {
+                if (disposed || event.defaultPrevented) return;
                 if (quitCoordinator.isQuitting()) {
                     if (guarded && closeHooksHandledForQuit) return;
                     return (async () => {
@@ -443,9 +470,10 @@ export async function createElectronApplication<T>(
                         });
                 }
                 return closePending;
-            });
+            };
 
-            mainWindow.on("show", async () => {
+            /** Dispatch show hooks for the current main window. */
+            const onMainShow = async () => {
                 await lifecycleRunner.runMainWindowShowHooks(
                     mainWindowShowInvocations,
                     LifecycleHookOrder.Before,
@@ -454,9 +482,10 @@ export async function createElectronApplication<T>(
                     mainWindowShowInvocations,
                     LifecycleHookOrder.After,
                 );
-            });
+            };
 
-            mainWindow.on("focus", async () => {
+            /** Dispatch focus hooks for the current main window. */
+            const onMainFocus = async () => {
                 await lifecycleRunner.runMainWindowFocusHooks(
                     mainWindowFocusInvocations,
                     LifecycleHookOrder.Before,
@@ -465,9 +494,10 @@ export async function createElectronApplication<T>(
                     mainWindowFocusInvocations,
                     LifecycleHookOrder.After,
                 );
-            });
+            };
 
-            mainWindow.on("blur", async () => {
+            /** Dispatch blur hooks for the current main window. */
+            const onMainBlur = async () => {
                 await lifecycleRunner.runMainWindowBlurHooks(
                     mainWindowBlurInvocations,
                     LifecycleHookOrder.Before,
@@ -476,7 +506,18 @@ export async function createElectronApplication<T>(
                     mainWindowBlurInvocations,
                     LifecycleHookOrder.After,
                 );
+            };
+
+            windowCleanups.add(() => {
+                mainWindow.removeListener?.("close", onMainClose);
+                mainWindow.removeListener?.("show", onMainShow);
+                mainWindow.removeListener?.("focus", onMainFocus);
+                mainWindow.removeListener?.("blur", onMainBlur);
             });
+            mainWindow.on("close", onMainClose);
+            mainWindow.on("show", onMainShow);
+            mainWindow.on("focus", onMainFocus);
+            mainWindow.on("blur", onMainBlur);
         };
 
         if (guarded) registerMainWindowLifecycle();
@@ -491,13 +532,11 @@ export async function createElectronApplication<T>(
         const originalDestroyAsync = application.destroyAsync.bind(application);
 
         application.destroy = (): void => {
-            cleanupLifecycle();
-            launchCoordinator.cleanup();
+            dispose();
             originalDestroy();
         };
         application.destroyAsync = async (): Promise<void> => {
-            cleanupLifecycle();
-            launchCoordinator.cleanup();
+            dispose();
             await originalDestroyAsync();
         };
 
@@ -506,8 +545,14 @@ export async function createElectronApplication<T>(
             application,
         };
     } catch (error) {
-        cleanupLifecycle();
-        launchCoordinator.cleanup();
+        dispose();
+        if (startupWindow && !startupWindow.isDestroyed())
+            startupWindow.destroy();
+        if (started) {
+            await started.destroyAsync().catch(() => {
+                // Report the original startup failure to the caller.
+            });
+        }
         throw error;
     }
 }

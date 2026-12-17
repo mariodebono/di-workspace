@@ -38,7 +38,7 @@ export type CreateWindowOptions = Omit<
 /** Platform service responsible for creating and tracking Electron BrowserWindows. */
 @Injectable()
 export class WindowManagerService {
-    private readonly windows = new Set<BrowserWindow>();
+    private readonly windows = new Map<BrowserWindow, () => void>();
     private readonly trustedRendererLocations = new Map<WebContents, string>();
     private mainWindow?: BrowserWindow;
 
@@ -64,32 +64,37 @@ export class WindowManagerService {
                 preload: getInternalPreloadPath(),
             },
         });
-        const resolvedUrl = await this.resolveWindowUrl(url, basePath);
-        const trustedRendererLocation = this.isAbsoluteUrl(resolvedUrl)
-            ? resolvedUrl
-            : pathToFileURL(path.resolve(resolvedUrl)).href;
+        try {
+            const resolvedUrl = await this.resolveWindowUrl(url, basePath);
+            const trustedRendererLocation = this.isAbsoluteUrl(resolvedUrl)
+                ? resolvedUrl
+                : pathToFileURL(path.resolve(resolvedUrl)).href;
 
-        // Trust the configured destination before navigation starts because the
-        // renderer can invoke IPC while loadURL/loadFile is still in progress.
-        this.trackWindow(window, trustedRendererLocation);
+            // Trust the configured destination before navigation starts because the
+            // renderer can invoke IPC while loadURL/loadFile is still in progress.
+            this.trackWindow(window, trustedRendererLocation);
 
-        if (this.isAbsoluteUrl(resolvedUrl)) {
-            this.logger.debug(`Loading URL: ${resolvedUrl}`);
-            await window.loadURL(resolvedUrl);
-        } else {
-            this.logger.debug(`Loading local file: ${resolvedUrl}`);
-            await window.loadFile(resolvedUrl);
+            if (this.isAbsoluteUrl(resolvedUrl)) {
+                this.logger.debug(`Loading URL: ${resolvedUrl}`);
+                await window.loadURL(resolvedUrl);
+            } else {
+                this.logger.debug(`Loading local file: ${resolvedUrl}`);
+                await window.loadFile(resolvedUrl);
+            }
+
+            const loadedRendererLocation = window.webContents.getURL();
+            if (loadedRendererLocation) {
+                this.trustedRendererLocations.set(
+                    window.webContents,
+                    loadedRendererLocation,
+                );
+            }
+
+            return window;
+        } catch (error) {
+            if (!window.isDestroyed()) window.destroy();
+            throw error;
         }
-
-        const loadedRendererLocation = window.webContents.getURL();
-        if (loadedRendererLocation) {
-            this.trustedRendererLocations.set(
-                window.webContents,
-                loadedRendererLocation,
-            );
-        }
-
-        return window;
     }
 
     /**
@@ -105,17 +110,21 @@ export class WindowManagerService {
         }
 
         this.mainWindow = await this.createWindow({ ...options, show: false });
-        switch (options.startMode || "normal") {
-            case "minimized":
-                this.mainWindow.minimize();
-                break;
-            case "hidden":
-                break;
-            default:
-                this.mainWindow.show();
-                break;
+        try {
+            switch (options.startMode || "normal") {
+                case "minimized":
+                    this.mainWindow.minimize();
+                    break;
+                case "hidden":
+                    break;
+                default:
+                    this.mainWindow.show();
+                    break;
+            }
+        } catch (error) {
+            if (!this.mainWindow.isDestroyed()) this.mainWindow.destroy();
+            throw error;
         }
-
         return this.mainWindow;
     }
 
@@ -156,7 +165,7 @@ export class WindowManagerService {
 
     /** Closes all tracked windows. */
     closeAll(): void {
-        for (const window of [...this.windows]) {
+        for (const window of [...this.windows.keys()]) {
             if (!window.isDestroyed()) {
                 window.close();
             }
@@ -183,15 +192,25 @@ export class WindowManagerService {
     /** Track a window so it can be cleaned up when closed. */
     private trackWindow(window: BrowserWindow, rendererLocation: string): void {
         const webContents = window.webContents;
-        this.windows.add(window);
         this.trustedRendererLocations.set(webContents, rendererLocation);
-        window.once("closed", () => {
+        /** Release this window and its trusted location when it closes. */
+        const forget = () => {
             this.windows.delete(window);
             this.trustedRendererLocations.delete(webContents);
             if (window === this.mainWindow) {
                 this.mainWindow = undefined;
             }
-        });
+        };
+        this.windows.set(window, forget);
+        window.once("closed", forget);
+    }
+
+    /** Stop tracking surviving windows without closing consumer-owned windows. */
+    onModuleDestroy(): void {
+        for (const [window, forget] of this.windows) {
+            window.removeListener?.("closed", forget);
+            forget();
+        }
     }
 
     /** Resolve the renderer URL against an optional base path. */

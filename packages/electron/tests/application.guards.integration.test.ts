@@ -33,6 +33,7 @@ import {
     BeforeAppQuit,
     BeforeMainWindowClose,
     createElectronApplication,
+    ElectronAppService,
     type LifecycleGuardResult,
     LifecycleHookOrder,
     OnAppQuit,
@@ -145,6 +146,51 @@ describe("application exit guards", () => {
         await fixture.application.destroyAsync();
     });
 
+    it("defers final cleanup across guard refusal, renderer veto and retry", async () => {
+        let busy = true;
+        let veto = true;
+        const fixture = await start({
+            quitGuard: () => !busy,
+            preventUnload: () => veto,
+        });
+        const cleanup = vi.fn();
+        fixture.application.get(ElectronAppService).onceQuit(cleanup);
+        await fixture.emitQuit().done;
+        expect(cleanup).not.toHaveBeenCalled();
+        busy = false;
+        await fixture.emitQuit().done;
+        expect(fixture.quitHooks).toHaveBeenCalledOnce();
+        expect(fixture.destroyed()).toBe(false);
+        expect(cleanup).not.toHaveBeenCalled();
+        veto = false;
+        await fixture.emitQuit().done;
+        expect(fixture.quitGuard).toHaveBeenCalledTimes(3);
+        expect(fixture.quitHooks).toHaveBeenCalledTimes(2);
+        expect(cleanup).toHaveBeenCalledOnce();
+        await fixture.application.destroyAsync();
+    });
+
+    it("rechecks guards after a will-quit veto and removes final listeners", async () => {
+        const fixture = await start();
+        const cleanup = vi.fn();
+        const service = fixture.application.get(ElectronAppService);
+        const unsubscribe = service.onceQuit(cleanup);
+        service.onceQuit(cleanup);
+        unsubscribe();
+        fixture.appEvents.on("will-quit", (event) => event.preventDefault());
+        await fixture.emitQuit().done;
+        expect(cleanup).not.toHaveBeenCalled();
+        await fixture.emitQuit().done;
+        expect(fixture.quitGuard).toHaveBeenCalledTimes(2);
+        fixture.appEvents.emit("quit");
+        fixture.appEvents.emit("quit");
+        expect(cleanup).toHaveBeenCalledOnce();
+        service.onceQuit(cleanup);
+        await fixture.application.destroyAsync();
+        fixture.appEvents.emit("quit");
+        expect(cleanup).toHaveBeenCalledOnce();
+    });
+
     it("rechecks permission if another native close listener cancels an approved quit", async () => {
         const fixture = await start();
         const cancel = (event: Event) => event.preventDefault();
@@ -252,6 +298,7 @@ async function start(
         closeGuard?: () => LifecycleGuardResult;
         hideOnClose?: boolean;
         withoutWindow?: boolean;
+        preventUnload?: () => boolean;
         closeDuringReady?: boolean;
     } = {},
 ) {
@@ -276,12 +323,19 @@ async function start(
     mocks.app.quit.mockImplementation(() => {
         const quit = appEvents.emit("before-quit");
         if (quit.event.defaultPrevented) return;
-        if (!options.withoutWindow) {
+        if (!options.withoutWindow && !destroyed) {
             const close = windowEvents.emit("close");
             if (close.event.defaultPrevented) return;
+            if (
+                options.preventUnload?.() &&
+                !contentEvents.emit("will-prevent-unload").event
+                    .defaultPrevented
+            )
+                return;
         }
         destroyed = true;
-        appEvents.emit("will-quit");
+        if (!appEvents.emit("will-quit").event.defaultPrevented)
+            appEvents.emit("quit");
     });
     vi.spyOn(
         WindowManagerService.prototype,
@@ -338,6 +392,7 @@ async function start(
         throw new Error("Expected application to start");
     return {
         application: result.application,
+        appEvents,
         window,
         hide,
         error,

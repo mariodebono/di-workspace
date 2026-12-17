@@ -48,6 +48,7 @@ export function createAppLaunchCoordinator(
     options: AppLaunchCoordinatorOptions,
 ): AppLaunchCoordinator {
     let appLaunchInvocations: AppLaunchInvocation[] = [];
+    let disposed = false;
     let isLaunchDispatchReady = false;
     let isFlushingLaunchQueue = false;
     const pendingLaunches: AppLaunchContext[] = [];
@@ -60,6 +61,7 @@ export function createAppLaunchCoordinator(
         );
 
         for (const handler of handlers) {
+            if (disposed) return;
             const method = Reflect.get(handler.instance, handler.methodName);
             if (typeof method !== "function") {
                 options
@@ -135,6 +137,8 @@ export function createAppLaunchCoordinator(
             }
         },
         cleanup(): void {
+            disposed = true;
+            pendingLaunches.length = 0;
             if (options.instanceMode === "single") {
                 app.removeListener?.("second-instance", secondInstanceListener);
                 app.releaseSingleInstanceLock?.();

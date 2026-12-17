@@ -154,7 +154,7 @@ Use `@Global()` or `global: true` only for providers that should be visible acro
 - `@Inject(token)` selects the value to inject into a constructor parameter
 - `@Optional()` allows a missing dependency to resolve to `undefined`
 - `@Global()` marks a module as globally available
-- `forwardRef(() => Token)` supports circular references and declaration-order problems
+- `forwardRef(() => Token)` defers a token reference until the class is declared
 
 Use explicit `@Inject(token)` for string and symbol tokens. Constructor type metadata can resolve class dependencies when `emitDecoratorMetadata` is enabled.
 
@@ -191,7 +191,15 @@ class CacheService implements OnModuleInit, OnModuleDestroy {
 }
 ```
 
-Async factories and `onModuleInit()` hooks are awaited during `createApplication()`. Async destroy hooks are awaited by `app.destroyAsync()`.
+Async factories and `onModuleInit()` hooks are awaited during `createApplication()`. Async destroy hooks are awaited by `app.destroyAsync()` in reverse initialisation order.
+Concurrent callers share the same teardown. A failing hook does not skip the
+remaining hooks. The caller receives the original error for one failure or an
+`AggregateError` for several failures. Repeating teardown does not run the same
+hooks again.
+
+If startup fails, `createApplication()` awaits cleanup of successfully initialised
+singletons before rejecting with the original error. A provider whose own
+initialisation fails must release any resources it acquired before failing.
 
 ## Provider Discovery
 
@@ -206,7 +214,21 @@ class UserCreatedHandler {}
 const handlers = app.findByTag(HANDLER_TAG);
 ```
 
-This is useful for plugin-style features, event handlers, controllers, or grouped cleanup tasks.
+To load the instances in a provider, inject `ModuleRef` and call
+`await moduleRef.resolveAllByTag<UserCreatedHandler>(HANDLER_TAG)`.
+Providers resolve in parallel. The result follows registration order and is
+empty when nothing matches. Each call creates fresh transient instances and
+reuses singletons. A failed lookup rejects with the provider error.
+
+The type argument describes the expected instances. Tags do not validate
+types at runtime. Keep application-specific validation and sorting in the
+consumer.
+
+If a provider resolves a dependency through `ModuleRef.resolve()` during
+initialisation and that dependency needs the original provider, resolution
+rejects with the circular dependency path. Independent requests for the same
+singleton still share its initialisation. Use `forwardRef` for declaration
+order only. It cannot resolve a cycle between providers that await each other.
 
 ## Logging
 

@@ -47,6 +47,8 @@ type AppPathName =
 /** Thin facade around Electron app-level APIs used by application services/modules. */
 @Injectable()
 export class ElectronAppService {
+    private readonly quitListeners = new Set<() => void>();
+
     constructor(
         private readonly windowManager: WindowManagerService,
         private readonly closeBehaviorService: CloseBehaviorService,
@@ -217,6 +219,32 @@ export class ElectronAppService {
      */
     setDockIcon(icon: NativeImage | string): void {
         app.dock?.setIcon(icon);
+    }
+
+    /**
+     * Run synchronous final cleanup once Electron commits to quitting.
+     * @param listener Callback for the native quit event. Electron does not await promises.
+     * @returns A function that cancels this registration.
+     */
+    onceQuit(listener: () => void): () => void {
+        const unsubscribe = () => {
+            this.quitListeners.delete(notify);
+            app.removeListener("quit", notify);
+        };
+        const notify = () => {
+            unsubscribe();
+            listener();
+        };
+        this.quitListeners.add(notify);
+        app.on("quit", notify);
+        return unsubscribe;
+    }
+
+    /** Detach pending final notifications when the application is disposed. */
+    onModuleDestroy(): void {
+        for (const notify of this.quitListeners)
+            app.removeListener("quit", notify);
+        this.quitListeners.clear();
     }
 
     /**

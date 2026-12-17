@@ -89,6 +89,42 @@ export async function createApplication(
     options?: CreateApplicationOptions,
 ): Promise<Application> {
     const container: IContainerInternal = createInternalContainer();
+    try {
+        await initialiseApplication(container, entryModule, options);
+    } catch (error) {
+        // The caller has no application to dispose of if startup fails.
+        await container.destroyAsync().catch(() => {
+            // Keep the original startup exception, even if a cleanup hook fails.
+        });
+        throw error;
+    }
+
+    return {
+        get: <T>(token: ProviderToken<T>): T => container.resolve(token),
+        resolve: async <T>(token: ProviderToken<T>): Promise<T> =>
+            await container.resolveAsync(token),
+        findByTag: (tag: string | symbol) => container.findByTag(tag),
+        getContainer: () => container,
+        destroy: (): void => {
+            container.destroy();
+        },
+        destroyAsync: async (): Promise<void> => {
+            await container.destroyAsync();
+        },
+    };
+}
+
+/**
+ * Register the graph and initialise providers before exposing the application.
+ * @param container Container owned by this startup attempt.
+ * @param entryModule Root module to load.
+ * @param options Application logger settings.
+ */
+async function initialiseApplication(
+    container: IContainerInternal,
+    entryModule: ModuleImport,
+    options?: CreateApplicationOptions,
+): Promise<void> {
     const appLogger = registerApplicationLogger(container, options?.logger);
     const logger = withLoggerContext(appLogger, "Bootstrap");
     const entryLabel =
@@ -117,18 +153,4 @@ export async function createApplication(
 
     await initializeProvidersAsync(container, providerTokens);
     await initializeModulesAsync(container, modules, logger);
-
-    return {
-        get: <T>(token: ProviderToken<T>): T => container.resolve(token),
-        resolve: async <T>(token: ProviderToken<T>): Promise<T> =>
-            await container.resolveAsync(token),
-        findByTag: (tag: string | symbol) => container.findByTag(tag),
-        getContainer: () => container,
-        destroy: (): void => {
-            container.destroy();
-        },
-        destroyAsync: async (): Promise<void> => {
-            await container.destroyAsync();
-        },
-    };
 }

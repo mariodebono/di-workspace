@@ -453,6 +453,138 @@ describe("@mariodebono/di DI", () => {
         }
     });
 
+    it.each(["factory", "provider", "module"])(
+        "cleans up ready instances and preserves the %s failure",
+        async (stage) => {
+            const failure = new Error(stage);
+            const calls: string[] = [];
+            class Broken {
+                onModuleInit = vi.fn().mockRejectedValue(failure);
+            }
+            class Root {
+                /** Fail after every provider is ready in the module case. */
+                onModuleInit() {
+                    if (stage === "module") throw failure;
+                }
+            }
+            Module({
+                providers: [
+                    {
+                        provide: "first",
+                        useValue: {
+                            /** Complete asynchronously before startup rejects. */
+                            async onModuleDestroy() {
+                                await Promise.resolve();
+                                calls.push("first");
+                            },
+                        },
+                    },
+                    {
+                        provide: "second",
+                        useValue: {
+                            /** A secondary failure must not mask the startup error. */
+                            onModuleDestroy() {
+                                calls.push("second");
+                                throw new Error("cleanup");
+                            },
+                        },
+                    },
+                    ...(stage === "provider" ? [Broken] : []),
+                    ...(stage === "factory"
+                        ? [
+                              {
+                                  provide: "factory",
+                                  useFactory: vi
+                                      .fn()
+                                      .mockRejectedValue(failure),
+                              },
+                          ]
+                        : []),
+                ],
+            })(Root);
+            await expect(
+                createApplication(Root, { logger: false }),
+            ).rejects.toBe(failure);
+            expect(calls).toEqual(["second", "first"]);
+        },
+    );
+
+    it("shares teardown, continues after failure and never repeats a hook", async () => {
+        const calls: string[] = [];
+        const failure = new Error("B failed");
+        class Root {}
+        Module({
+            providers: ["A", "B", "C"].map((provide) => ({
+                provide,
+                useValue: {
+                    /** Record the cleanup order, including failed attempts. */
+                    async onModuleDestroy() {
+                        calls.push(provide);
+                        if (provide === "B") throw failure;
+                    },
+                },
+            })),
+        })(Root);
+        const app = await createApplication(Root, { logger: false });
+        const results = await Promise.allSettled([
+            app.destroyAsync(),
+            app.destroyAsync(),
+        ]);
+        expect(results).toEqual([
+            { status: "rejected", reason: failure },
+            { status: "rejected", reason: failure },
+        ]);
+        await app.destroyAsync();
+        expect(calls).toEqual(["C", "B", "A"]);
+    });
+
+    it("does not recreate a singleton looked up by a later cleanup hook", async () => {
+        const destroyed = vi.fn();
+        const create = vi.fn(() => ({ onModuleDestroy: destroyed }));
+        class Root {}
+        Module({
+            providers: [
+                {
+                    provide: "consumer",
+                    useValue: {
+                        /** Look up an instance whose hook has already run. */
+                        onModuleDestroy() {
+                            expect(app.get("resource")).toBe(resource);
+                        },
+                    },
+                },
+                { provide: "resource", useFactory: create },
+            ],
+        })(Root);
+        const app = await createApplication(Root, { logger: false });
+        const resource = app.get("resource");
+        await app.destroyAsync();
+        expect(create).toHaveBeenCalledOnce();
+        expect(destroyed).toHaveBeenCalledOnce();
+    });
+
+    it("reports all cleanup failures in reverse initialisation order", async () => {
+        const first = new Error("first");
+        const second = new Error("second");
+        class Root {}
+        Module({
+            providers: [
+                { provide: "empty", useValue: null },
+                ...[first, second].map((error) => ({
+                    provide: error.message,
+                    useValue: {
+                        onModuleDestroy: vi.fn().mockRejectedValue(error),
+                    },
+                })),
+            ],
+        })(Root);
+        const app = await createApplication(Root, { logger: false });
+        await expect(app.destroyAsync()).rejects.toMatchObject({
+            name: "AggregateError",
+            errors: [second, first],
+        });
+    });
+
     it("runs async onModuleDestroy hooks in reverse order via destroyAsync", async () => {
         const destroyed: string[] = [];
 
