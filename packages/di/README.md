@@ -154,7 +154,7 @@ Use `@Global()` or `global: true` only for providers that should be visible acro
 - `@Inject(token)` selects the value to inject into a constructor parameter
 - `@Optional()` allows a missing dependency to resolve to `undefined`
 - `@Global()` marks a module as globally available
-- `forwardRef(() => Token)` supports circular references and declaration-order problems
+- `forwardRef(() => Token)` defers a token reference until the class is declared
 
 Use explicit `@Inject(token)` for string and symbol tokens. Constructor type metadata can resolve class dependencies when `emitDecoratorMetadata` is enabled.
 
@@ -215,6 +215,12 @@ const handlers = app.findByTag(HANDLER_TAG);
 ```
 
 This is useful for plugin-style features, event handlers, controllers, or grouped cleanup tasks.
+
+If a provider resolves a dependency through `ModuleRef.resolve()` during
+initialisation and that dependency needs the original provider, resolution
+rejects with the circular dependency path. Independent requests for the same
+singleton still share its initialisation. Use `forwardRef` for declaration
+order only. It cannot resolve a cycle between providers that await each other.
 
 ## Logging
 

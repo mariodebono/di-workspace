@@ -7,6 +7,7 @@
  */
 
 import "reflect-metadata";
+import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { InjectToken } from "./decorators.js";
 import { isForwardReference, metadataKeys } from "./decorators.js";
@@ -77,6 +78,47 @@ export interface IContainerInternal extends IContainer {
     getProviderScope(token: ProviderToken): ProviderScope | undefined;
 }
 
+/** One active provider construction, including calls made through ModuleRef. */
+class Resolution {
+    readonly dependencies = new Set<Resolution>();
+    active = true;
+
+    /**
+     * Track a new construction independently of other branches of the graph.
+     * @param token Provider being constructed.
+     * @param parent Construction that started this request.
+     */
+    constructor(
+        readonly token: ProviderToken,
+        public parent?: Resolution,
+    ) {}
+
+    /**
+     * Find the active dependency path to a caller before sharing pending work.
+     * @param caller Provider requesting this pending instance.
+     * @param visited Constructions already explored through another branch.
+     */
+    pathTo(
+        caller: Resolution,
+        visited = new Set<Resolution>(),
+    ): ProviderToken[] | undefined {
+        if (this === caller) return [this.token];
+        if (visited.has(this)) return;
+        visited.add(this);
+        for (const dependency of this.dependencies) {
+            const path = dependency.pathTo(caller, visited);
+            if (path) return [this.token, ...path];
+        }
+    }
+
+    /** Detach finished work from callbacks that inherited its async context. */
+    finish(): void {
+        this.active = false;
+        this.dependencies.clear();
+        this.parent = undefined;
+    }
+}
+
 class MissingProviderError extends Error {}
 class CircularDependencyError extends Error {}
 class DuplicateProviderError extends Error {}
@@ -88,9 +130,11 @@ class AsyncLifecycleError extends Error {}
  */
 class Container implements IContainer, IContainerInternal {
     private readonly instances = new Map<ProviderToken, unknown>();
+    private readonly resolution = new AsyncLocalStorage<Resolution>();
+    private readonly inFlight = new Set<Promise<unknown>>();
     private readonly pendingInstances = new Map<
         ProviderToken,
-        Promise<unknown>
+        { frame: Resolution; promise: Promise<unknown> }
     >();
     private readonly providers = new Map<ProviderToken, NormalizedProvider>();
     private teardown?: Promise<void>;
@@ -335,42 +379,64 @@ class Container implements IContainer, IContainerInternal {
             );
         }
 
-        if (provider.scope !== "transient") {
-            if (this.instances.has(target)) {
-                return this.instances.get(target) as T;
-            }
+        const singleton = provider.scope !== "transient";
+        if (singleton && this.instances.has(target)) {
+            return this.instances.get(target) as T;
+        }
 
-            const pendingInstance = this.pendingInstances.get(target);
-            if (pendingInstance) {
-                return (await pendingInstance) as T;
+        // ModuleRef starts a fresh injection stack. Retain the active wait graph
+        // separately so parallel lookups do not share a mutable constructor path.
+        const current = this.resolution.getStore();
+        const caller = current?.active ? current : undefined;
+        const pending = this.pendingInstances.get(target);
+        if (caller && pending) {
+            const path = pending.frame.pathTo(caller);
+            if (path) this.throwCircularDependency(target, path);
+        }
+        if (!singleton && caller) {
+            const path: ProviderToken[] = [];
+            for (
+                let ancestor: Resolution | undefined = caller;
+                ancestor?.active;
+                ancestor = ancestor.parent
+            ) {
+                path.push(ancestor.token);
+                if (ancestor.token === target)
+                    this.throwCircularDependency(target, path.reverse());
             }
         }
 
-        resolvingStack.push(target);
-        let createdPending = false;
+        const frame = pending?.frame ?? new Resolution(target, caller);
+        caller?.dependencies.add(frame);
+        let promise: Promise<unknown> | undefined;
         try {
-            if (provider.scope !== "transient") {
-                const pending = this.resolveProviderAsync(
-                    provider,
-                    resolvingStack,
-                ).then((instance) => {
-                    this.instances.set(target, instance);
-                    this.lifecycleOrder.push(target);
-                    return instance;
-                });
-                this.pendingInstances.set(target, pending);
-                createdPending = true;
-                return (await pending) as T;
-            }
+            if (pending) return (await pending.promise) as T;
 
-            return (await this.resolveProviderAsync(
-                provider,
-                resolvingStack,
-            )) as T;
+            // Reserve a singleton before any factory can re-enter the container.
+            promise = Promise.resolve().then(() =>
+                this.resolution.run(frame, () =>
+                    this.resolveProviderAsync(provider, [
+                        ...resolvingStack,
+                        target,
+                    ]),
+                ),
+            );
+            // Transient factories can still create singletons after a sibling fails.
+            this.inFlight.add(promise);
+            if (singleton)
+                this.pendingInstances.set(target, { frame, promise });
+            const instance = await promise;
+            if (singleton) {
+                this.instances.set(target, instance);
+                this.lifecycleOrder.push(target);
+            }
+            return instance as T;
         } finally {
-            resolvingStack.pop();
-            if (createdPending) {
-                this.pendingInstances.delete(target);
+            caller?.dependencies.delete(frame);
+            if (promise) {
+                this.inFlight.delete(promise);
+                frame.finish();
+                if (singleton) this.pendingInstances.delete(target);
             }
         }
     }
@@ -1003,9 +1069,9 @@ class Container implements IContainer, IContainerInternal {
     /** Release every initialised singleton, even if an earlier hook failed. */
     private async destroyInstances(): Promise<void> {
         const errors: unknown[] = [];
-        while (this.pendingInstances.size || this.lifecycleOrder.length) {
-            if (this.pendingInstances.size) {
-                await Promise.allSettled(this.pendingInstances.values());
+        while (this.inFlight.size || this.lifecycleOrder.length) {
+            if (this.inFlight.size) {
+                await Promise.allSettled(this.inFlight);
                 continue;
             }
             const token = this.lifecycleOrder.pop();
