@@ -39,6 +39,7 @@ export interface LifecycleInvocation {
 }
 
 interface LifecycleHookRunnerOptions {
+    isDisposed?: () => boolean;
     logger: () => Logger | undefined;
 }
 
@@ -104,6 +105,7 @@ export function createLifecycleHookRunner(
         );
 
         for (const handler of handlers) {
+            if (options.isDisposed?.()) return;
             const method = Reflect.get(handler.instance, handler.methodName);
             if (typeof method !== "function") {
                 options
@@ -140,6 +142,7 @@ export function createLifecycleHookRunner(
                     left.priority - right.priority || left.index - right.index,
             );
             for (const handler of handlers) {
+                if (options.isDisposed?.()) return false;
                 const name = `${handler.className}.${String(handler.methodName)}`;
                 try {
                     const method = Reflect.get(

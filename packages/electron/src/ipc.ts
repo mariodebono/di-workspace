@@ -67,39 +67,57 @@ export function createIpcEventValidator(
  *
  * @param {ProviderToken[]} controllers - Tokens tagged as bridge controllers.
  * @param {Application} container - Application container used to resolve controller instances.
+ * @param validateEvent Validate the sender before dispatch.
+ * @returns A callback to unregister this application's channels.
  */
 export function registerIpcControllers(
     controllers: ProviderToken[],
     container: Application,
     validateEvent: IpcEventValidator,
-): void {
-    for (const controller of controllers) {
-        const handlers =
-            (Reflect.getMetadata(IPC_HANDLER_METADATA_KEY, controller) as
-                | HandlerMetadata[]
-                | undefined) ?? [];
-        if (!handlers.length) continue;
-        const instance = container.get(controller);
-        const namespace = getControllerNamespace(controller);
-        for (const handler of handlers) {
-            const channel = handler.useControllerNamespace
-                ? `${namespace}.${handler.channel}`
-                : handler.channel;
+): () => void {
+    const registered: string[] = [];
+    let disposed = false;
+    /** Unregister only successful registrations, including a partial batch. */
+    const cleanup = (): void => {
+        disposed = true;
+        for (const channel of registered) ipcMain.removeHandler(channel);
+        registered.length = 0;
+    };
+    try {
+        for (const controller of controllers) {
+            const handlers =
+                (Reflect.getMetadata(IPC_HANDLER_METADATA_KEY, controller) as
+                    | HandlerMetadata[]
+                    | undefined) ?? [];
+            if (!handlers.length) continue;
+            const instance = container.get(controller);
+            const namespace = getControllerNamespace(controller);
+            for (const handler of handlers) {
+                const channel = handler.useControllerNamespace
+                    ? `${namespace}.${handler.channel}`
+                    : handler.channel;
 
-            ipcMain.handle(channel, async (event, ...args) => {
-                try {
-                    await validateEvent(event, channel);
-                    // biome-ignore lint/suspicious/noExplicitAny: Allow explicit any for method call
-                    const result = await (instance as any)[handler.methodName](
-                        ...args,
-                    );
-                    return createIpcSuccessResponse(result);
-                } catch (error) {
-                    return createIpcErrorResponse(serializeIpcError(error));
-                }
-            });
+                ipcMain.handle(channel, async (event, ...args) => {
+                    try {
+                        await validateEvent(event, channel);
+                        if (disposed) throw new Error("Application disposed");
+                        // biome-ignore lint/suspicious/noExplicitAny: Allow explicit any for method call
+                        const result = await (instance as any)[
+                            handler.methodName
+                        ](...args);
+                        return createIpcSuccessResponse(result);
+                    } catch (error) {
+                        return createIpcErrorResponse(serializeIpcError(error));
+                    }
+                });
+                registered.push(channel);
+            }
         }
+    } catch (error) {
+        cleanup();
+        throw error;
     }
+    return cleanup;
 }
 
 function getControllerNamespace(controller: ProviderToken): string {

@@ -138,6 +138,12 @@ At runtime it:
 
 If `instanceMode: "single"` is enabled and Electron cannot acquire the single-instance lock, bootstrap exits early and returns `{ status: "redirected" }`. Otherwise it returns `{ status: "started", application }`.
 
+Calling `application.destroy()` or `await application.destroyAsync()` detaches the
+application's IPC handlers and lifecycle listeners and releases its single-instance
+lock. Close any surviving windows separately. If startup fails, the same
+registrations are removed and initialised providers are cleaned up. A window
+that fails to load is destroyed.
+
 ## Application Options
 
 `createElectronApplication()` accepts the normal `@mariodebono/di` application options plus Electron-specific settings.
